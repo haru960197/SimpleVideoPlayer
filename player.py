@@ -35,6 +35,63 @@ REQUIRED_KEYS = (
 )
 
 
+def _parse_non_negative_float(value: Any, label: str) -> float:
+    """真偽値を除外して非負の有限浮動小数点数をパースする."""
+    if isinstance(value, bool):
+        raise ValueError(f"config の {label} には数値を指定してください。")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"config の {label} には数値を指定してください。") from exc
+    if parsed < 0 or math.isnan(parsed) or math.isinf(parsed):
+        raise ValueError(f"config の {label} は 0 以上の有限数で指定してください。")
+    return parsed
+
+
+def _parse_trim_by_speed(
+    raw_trim: Any, speeds: list[float]
+) -> dict[float, tuple[float, float]]:
+    """速度ごとの前後カット秒数設定をパース・検証する."""
+    if raw_trim is None:
+        return {s: (0.0, 0.0) for s in speeds}
+    if not isinstance(raw_trim, dict):
+        raise ValueError("config の trim_by_speed は速度をキーとしたマップ形式で指定してください。")
+
+    parsed: dict[float, tuple[float, float]] = {}
+    for raw_k, raw_v in raw_trim.items():
+        if isinstance(raw_k, bool):
+            raise ValueError("config の trim_by_speed のキーには正の数値を指定してください。")
+        try:
+            speed_key = float(raw_k)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("config の trim_by_speed のキーには数値を指定してください。") from exc
+        if speed_key <= 0 or math.isnan(speed_key) or math.isinf(speed_key):
+            raise ValueError("config の trim_by_speed のキーは正の有限数で指定してください。")
+
+        if isinstance(raw_v, dict):
+            unknown_keys = set(raw_v.keys()) - {"start", "end"}
+            if unknown_keys:
+                raise ValueError(
+                    f"trim_by_speed[{speed_key}] に不明なキーが含まれています: {', '.join(sorted(map(str, unknown_keys)))}"
+                )
+            start = _parse_non_negative_float(
+                raw_v.get("start", 0.0), f"trim_by_speed[{speed_key}].start"
+            )
+            end = _parse_non_negative_float(
+                raw_v.get("end", 0.0), f"trim_by_speed[{speed_key}].end"
+            )
+            parsed[speed_key] = (start, end)
+        elif isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
+            val = _parse_non_negative_float(raw_v, f"trim_by_speed[{speed_key}]")
+            parsed[speed_key] = (val, val)
+        else:
+            raise ValueError(
+                f"config の trim_by_speed[{speed_key}] は数値または {{start, end}} で指定してください。"
+            )
+
+    return {s: parsed.get(s, (0.0, 0.0)) for s in speeds}
+
+
 def load_config(config_path: str | Path) -> dict[str, Any]:
     """YAML設定ファイルを読み込み、バリデーションを行って返す."""
     path = Path(config_path)
@@ -88,12 +145,15 @@ def load_config(config_path: str | Path) -> dict[str, Any]:
     if display_size <= 0:
         raise ValueError("config の display_size は正の整数で指定してください。")
 
+    trim_by_speed = _parse_trim_by_speed(config.get("trim_by_speed"), speeds)
+
     return {
         **config,
         "video_dir": video_dir,
         "extensions": extensions,
         "speeds": speeds,
         "default_speed": default_speed,
+        "trim_by_speed": trim_by_speed,
         "display_size": display_size,
         "loop": bool(config["loop"]),
         "autoplay": bool(config["autoplay"]),
@@ -166,6 +226,21 @@ def _format_speed(speed: float) -> str:
     return f"{speed:g}"
 
 
+def compute_trim_frame_range(
+    num_frames: int, fps: float, trim_start: float, trim_end: float
+) -> tuple[int, int]:
+    """前後カット秒数から再生するフレーム範囲 [start_frame, end_frame_excl) を計算する."""
+    if num_frames <= 0:
+        return 0, 0
+    start_frame = int(round(trim_start * fps))
+    end_cut_frames = int(round(trim_end * fps))
+    end_frame_excl = num_frames - end_cut_frames
+    if start_frame >= end_frame_excl:
+        center = max(0, min(num_frames - 1, (start_frame + end_frame_excl) // 2))
+        return center, center + 1
+    return max(0, start_frame), min(num_frames, end_frame_excl)
+
+
 class Player(tk.Tk):
     """キーボード中心のシンプルな実験用動画プレーヤー."""
 
@@ -178,6 +253,7 @@ class Player(tk.Tk):
         self.default_speed: float = config["default_speed"]
         self.default_speed_idx = self.speeds.index(self.default_speed)
         self.speed_idx = self.default_speed_idx
+        self.trim_by_speed: dict[float, tuple[float, float]] = config["trim_by_speed"]
 
         self.loop: bool = config["loop"]
         self.autoplay: bool = config["autoplay"]
@@ -284,6 +360,16 @@ class Player(tk.Tk):
     def current_speed(self) -> float:
         return self.speeds[self.speed_idx]
 
+    def _current_trim_bounds(self) -> tuple[int, int, float, float]:
+        """現在の再生速度に応じたフレーム範囲と秒数範囲を返す."""
+        trim_start, trim_end = self.trim_by_speed.get(self.current_speed, (0.0, 0.0))
+        start_frame, end_frame_excl = compute_trim_frame_range(
+            len(self.frames), self.fps, trim_start, trim_end
+        )
+        start_sec = start_frame / self.fps
+        end_sec = end_frame_excl / self.fps
+        return start_frame, end_frame_excl, start_sec, end_sec
+
     def open_index(self, index: int) -> None:
         total = len(self.videos)
         if self.wrap_around:
@@ -297,7 +383,6 @@ class Player(tk.Tk):
 
         # 動画切替時に速度をデフォルト値へ戻す
         self.speed_idx = self.default_speed_idx
-        self.pos = 0.0
         self.current_frame_idx = -1
         self._current_photo = None
         self.last_time = time.perf_counter()
@@ -309,8 +394,11 @@ class Player(tk.Tk):
         self.counter_label.config(text=f"{self.current_index + 1} / {total}")
 
         if self.frames:
-            self._show_frame(0)
+            start_frame, _, start_sec, _ = self._current_trim_bounds()
+            self.pos = start_sec
+            self._show_frame(start_frame)
         else:
+            self.pos = 0.0
             self.video_label.config(image="", text=f"読み込みに失敗しました: {video_path.name}")
 
         self._update_status_label()
@@ -342,26 +430,44 @@ class Player(tk.Tk):
         if not self.frames:
             return "break"
         if not self.playing and not self.loop:
-            duration = len(self.frames) / self.fps
-            if self.pos >= duration:
-                self.pos = 0.0
+            start_frame, _, start_sec, end_sec = self._current_trim_bounds()
+            if self.pos >= end_sec:
+                self.pos = start_sec
+                self._show_frame(start_frame)
         self.playing = not self.playing
         self.last_time = time.perf_counter()
         self._update_status_label()
         return "break"
 
+    def _change_speed(self, delta: int) -> None:
+        new_idx = self.speed_idx + delta
+        if not (0 <= new_idx < len(self.speeds)):
+            return
+        self._advance_pos_before_speed_change()
+        self.speed_idx = new_idx
+        if self.frames:
+            start_frame, end_frame_excl, start_sec, end_sec = self._current_trim_bounds()
+            if self.pos < start_sec:
+                self.pos = start_sec
+            elif self.pos >= end_sec:
+                self.pos = start_sec if self.loop else end_sec
+
+            if self.pos >= end_sec:
+                frame_idx = end_frame_excl - 1
+            else:
+                frame_idx = min(
+                    start_frame + int((self.pos - start_sec) * self.fps),
+                    end_frame_excl - 1,
+                )
+            self._show_frame(frame_idx)
+        self._update_status_label()
+
     def _on_speed_up(self, _event: tk.Event | None = None) -> str:
-        if self.speed_idx < len(self.speeds) - 1:
-            self._advance_pos_before_speed_change()
-            self.speed_idx += 1
-            self._update_status_label()
+        self._change_speed(1)
         return "break"
 
     def _on_speed_down(self, _event: tk.Event | None = None) -> str:
-        if self.speed_idx > 0:
-            self._advance_pos_before_speed_change()
-            self.speed_idx -= 1
-            self._update_status_label()
+        self._change_speed(-1)
         return "break"
 
     def _advance_pos_before_speed_change(self) -> None:
@@ -404,21 +510,29 @@ class Player(tk.Tk):
             self.last_time = now
             self.pos += dt * self.current_speed
 
-            num_frames = len(self.frames)
-            duration = num_frames / self.fps
+            start_frame, end_frame_excl, start_sec, end_sec = self._current_trim_bounds()
+            seg_duration = end_sec - start_sec
 
             if self.loop:
-                if duration > 0:
-                    self.pos %= duration
-                frame_idx = min(int(self.pos * self.fps), num_frames - 1)
+                offset = (self.pos - start_sec) % seg_duration if seg_duration > 0 else 0.0
+                self.pos = start_sec + offset
+                frame_idx = min(
+                    start_frame + int(offset * self.fps),
+                    end_frame_excl - 1,
+                )
             else:
-                if self.pos >= duration:
-                    self.pos = duration
-                    frame_idx = num_frames - 1
+                if self.pos >= end_sec:
+                    self.pos = end_sec
+                    frame_idx = end_frame_excl - 1
                     self.playing = False
                     self._update_status_label()
                 else:
-                    frame_idx = min(int(self.pos * self.fps), num_frames - 1)
+                    if self.pos < start_sec:
+                        self.pos = start_sec
+                    frame_idx = min(
+                        start_frame + int((self.pos - start_sec) * self.fps),
+                        end_frame_excl - 1,
+                    )
 
             self._show_frame(frame_idx)
             delay_ms = max(1, int(1000 / self.fps / 2))

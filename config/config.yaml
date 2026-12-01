@@ -2,6 +2,10 @@ video_dir: videos                # 動画フォルダ（相対パスは player.p
 extensions: [".mp4", ".avi", ".mov", ".mkv"]  # 対象となる動画ファイルの拡張子
 speeds: [0.25, 0.5, 1.0]         # 上下キーで選択する再生速度の選択肢
 default_speed: 0.5               # 動画切替時に戻るデフォルト速度（speeds に含めること）
+trim_by_speed:                   # 速度ごとの前後カット秒数（元動画基準。数値1つなら前後共通、{start, end}で個別指定）
+  0.25: {start: 0.5, end: 0.5}
+  0.5:  {start: 0.35, end: 0.35}
+  1.0:  {start: 0.0, end: 0.0}
 loop: true                       # true: 1つの動画をループ再生 / false: 末尾で停止
 autoplay: true                   # 動画切替時に自動再生するか
 wrap_around: true                # true: 最後/最初の動画から端を越えて循環する
