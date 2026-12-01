@@ -1,0 +1,13 @@
+video_dir: videos                # 動画フォルダ（相対パスは player.py の場所基準）
+extensions: [".mp4", ".avi", ".mov", ".mkv"]  # 対象となる動画ファイルの拡張子
+speeds: [0.25, 0.5, 1.0]         # 上下キーで選択する再生速度の選択肢
+default_speed: 0.5               # 動画切替時に戻るデフォルト速度（speeds に含めること）
+loop: true                       # true: 1つの動画をループ再生 / false: 末尾で停止
+autoplay: true                   # 動画切替時に自動再生するか
+wrap_around: true                # true: 最後/最初の動画から端を越えて循環する
+display_size: 640                # 動画表示の長辺(px)。アスペクト比は維持
+fullscreen: false                # true: フルスクリーン起動
+font_size_title: 28              # 上部ファイル名のフォントサイズ
+font_size_status: 16             # 下部ステータス表示のフォントサイズ
+background_color: "#000000"      # 背景色
+text_color: "#FFFFFF"            # 文字色
