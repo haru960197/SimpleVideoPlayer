@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from itertools import zip_longest
 import math
 import re
 import sys
@@ -92,6 +93,81 @@ def _parse_trim_by_speed(
     return {s: parsed.get(s, (0.0, 0.0)) for s in speeds}
 
 
+def _parse_class_rotation(raw_rotation: Any) -> dict[str, Any]:
+    """クラス別ローテーション再生設定をパース・検証する."""
+    defaults: dict[str, Any] = {
+        "enabled": False,
+        "classes": [],
+        "separator": "_",
+        "include_unmatched": True,
+    }
+    if raw_rotation is None:
+        return defaults
+    if isinstance(raw_rotation, bool):
+        return {**defaults, "enabled": raw_rotation}
+    if not isinstance(raw_rotation, dict):
+        raise ValueError(
+            "config の class_rotation はマップ形式または真偽値で指定してください。"
+        )
+
+    allowed_keys = {"enabled", "classes", "separator", "include_unmatched"}
+    unknown_keys = set(raw_rotation.keys()) - allowed_keys
+    if unknown_keys:
+        raise ValueError(
+            f"class_rotation に不明なキーが含まれています: {', '.join(sorted(map(str, unknown_keys)))}"
+        )
+
+    raw_enabled = raw_rotation.get("enabled", True)
+    enabled = True if raw_enabled is None else raw_enabled
+    if not isinstance(enabled, bool):
+        raise ValueError("config の class_rotation.enabled には真偽値 (true / false) を指定してください。")
+
+    raw_classes = raw_rotation.get("classes")
+    classes: list[str] = []
+    if raw_classes is not None:
+        if not isinstance(raw_classes, list):
+            raise ValueError("config の class_rotation.classes は文字列のリストで指定してください。")
+        seen_lower: set[str] = set()
+        for item in raw_classes:
+            if not isinstance(item, str):
+                raise ValueError("config の class_rotation.classes の各要素は文字列で指定してください。")
+            stripped = item.strip()
+            if not stripped:
+                raise ValueError("config の class_rotation.classes に空文字列は指定できません。")
+            key = stripped.lower()
+            if key in seen_lower:
+                raise ValueError(
+                    f"config の class_rotation.classes に重複したクラス名があります: {stripped}"
+                )
+            seen_lower.add(key)
+            classes.append(stripped)
+
+    raw_separator = raw_rotation.get("separator", "_")
+    if raw_separator is None:
+        separator = "_"
+    elif isinstance(raw_separator, str):
+        separator = raw_separator
+    else:
+        raise ValueError("config の class_rotation.separator は文字列で指定してください。")
+
+    raw_include_unmatched = raw_rotation.get("include_unmatched", True)
+    if raw_include_unmatched is None:
+        include_unmatched = True
+    elif isinstance(raw_include_unmatched, bool):
+        include_unmatched = raw_include_unmatched
+    else:
+        raise ValueError(
+            "config の class_rotation.include_unmatched には真偽値 (true / false) を指定してください。"
+        )
+
+    return {
+        "enabled": enabled,
+        "classes": classes,
+        "separator": separator,
+        "include_unmatched": include_unmatched,
+    }
+
+
 def load_config(config_path: str | Path) -> dict[str, Any]:
     """YAML設定ファイルを読み込み、バリデーションを行って返す."""
     path = Path(config_path)
@@ -146,6 +222,7 @@ def load_config(config_path: str | Path) -> dict[str, Any]:
         raise ValueError("config の display_size は正の整数で指定してください。")
 
     trim_by_speed = _parse_trim_by_speed(config.get("trim_by_speed"), speeds)
+    class_rotation = _parse_class_rotation(config.get("class_rotation"))
 
     return {
         **config,
@@ -154,6 +231,7 @@ def load_config(config_path: str | Path) -> dict[str, Any]:
         "speeds": speeds,
         "default_speed": default_speed,
         "trim_by_speed": trim_by_speed,
+        "class_rotation": class_rotation,
         "display_size": display_size,
         "loop": bool(config["loop"]),
         "autoplay": bool(config["autoplay"]),
@@ -164,13 +242,83 @@ def load_config(config_path: str | Path) -> dict[str, Any]:
     }
 
 
-def _natural_sort_key(path: Path) -> list[int | str]:
-    parts = re.split(r"(\d+)", path.name.lower())
+def _natural_sort_key_str(text: str) -> list[int | str]:
+    parts = re.split(r"(\d+)", text.lower())
     return [int(part) if part.isdigit() else part for part in parts]
 
 
-def list_videos(video_dir: Path, extensions: list[str]) -> list[Path]:
-    """指定ディレクトリ内の対象動画ファイルを自然順で列挙する."""
+def _natural_sort_key(path: Path) -> list[int | str]:
+    return _natural_sort_key_str(path.name)
+
+
+def order_videos_by_class_rotation(
+    videos: list[Path],
+    classes: list[str],
+    separator: str = "_",
+    include_unmatched: bool = True,
+) -> list[Path]:
+    """動画リストをクラスごとのラウンドロビン順（ローテーション順）に並べ替える."""
+    sorted_videos = sorted(videos, key=_natural_sort_key)
+    sep_lower = separator.lower()
+
+    if classes:
+        class_order = [c.lower() for c in classes]
+        match_candidates = sorted(class_order, key=len, reverse=True)
+        buckets: dict[str, list[Path]] = {c: [] for c in class_order}
+        unmatched: list[Path] = []
+
+        for video in sorted_videos:
+            stem_lower = video.stem.lower()
+            matched_class: str | None = None
+            for cls in match_candidates:
+                if sep_lower:
+                    if stem_lower == cls or stem_lower.startswith(cls + sep_lower):
+                        matched_class = cls
+                        break
+                else:
+                    if stem_lower.startswith(cls):
+                        matched_class = cls
+                        break
+            if matched_class is not None:
+                buckets[matched_class].append(video)
+            else:
+                unmatched.append(video)
+
+        ordered: list[Path] = [
+            video
+            for group in zip_longest(*(buckets[c] for c in class_order))
+            for video in group
+            if video is not None
+        ]
+        if include_unmatched:
+            ordered.extend(unmatched)
+        return ordered
+
+    auto_buckets: dict[str, list[Path]] = {}
+    for video in sorted_videos:
+        stem_lower = video.stem.lower()
+        if sep_lower:
+            cls_key = stem_lower.split(sep_lower, 1)[0]
+        else:
+            match = re.match(r"^([^\d]+)", stem_lower)
+            cls_key = match.group(1) if match else stem_lower
+        auto_buckets.setdefault(cls_key, []).append(video)
+
+    sorted_keys = sorted(auto_buckets.keys(), key=_natural_sort_key_str)
+    return [
+        video
+        for group in zip_longest(*(auto_buckets[k] for k in sorted_keys))
+        for video in group
+        if video is not None
+    ]
+
+
+def list_videos(
+    video_dir: Path,
+    extensions: list[str],
+    class_rotation: dict[str, Any] | None = None,
+) -> list[Path]:
+    """指定ディレクトリ内の対象動画ファイルを並べて列挙する."""
     if not video_dir.is_dir():
         raise FileNotFoundError(f"動画ディレクトリが見つかりません: {video_dir}")
 
@@ -185,6 +333,19 @@ def list_videos(video_dir: Path, extensions: list[str]) -> list[Path]:
         raise ValueError(
             f"動画ディレクトリに対象ファイルがありません ({video_dir}, 対象拡張子: {sorted(ext_set)})"
         )
+
+    if class_rotation and class_rotation.get("enabled"):
+        videos = order_videos_by_class_rotation(
+            videos,
+            classes=class_rotation.get("classes", []),
+            separator=class_rotation.get("separator", "_"),
+            include_unmatched=class_rotation.get("include_unmatched", True),
+        )
+        if not videos:
+            raise ValueError(
+                f"class_rotation の設定に一致する動画がありません ({video_dir}, classes: {class_rotation.get('classes', [])})"
+            )
+
     return videos
 
 
@@ -557,7 +718,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         config = load_config(args.config)
-        videos = list_videos(config["video_dir"], config["extensions"])
+        videos = list_videos(
+            config["video_dir"],
+            config["extensions"],
+            config["class_rotation"],
+        )
     except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
         print(f"設定または動画の読み込みエラー: {exc}", file=sys.stderr)
         return 1

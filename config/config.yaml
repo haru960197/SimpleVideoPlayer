@@ -1,5 +1,15 @@
 video_dir: videos                # 動画フォルダ（相対パスは player.py の場所基準）
 extensions: [".mp4", ".avi", ".mov", ".mkv"]  # 対象となる動画ファイルの拡張子
+class_rotation:                  # クラス別ローテーション再生の設定（省略時は無効＝通常のファイル名自然順）
+  enabled: true                  # true: クラス順にローテーション再生 / false: 通常のファイル名自然順
+  classes:                       # ローテーションするクラス名と順序（空リスト [] ならファイル名から自動検出）
+    - disgust
+    - happiness
+    - others
+    - repression
+    - surprise
+  separator: "_"                 # ファイル名からクラス名を判別する区切り文字（例: disgust_000.mp4 -> disgust）
+  include_unmatched: true        # classes に一致しないファイルの扱い（true: 末尾に自然順で追加 / false: 除外）
 speeds: [0.25, 0.5, 1.0]         # 上下キーで選択する再生速度の選択肢
 default_speed: 0.5               # 動画切替時に戻るデフォルト速度（speeds に含めること）
 trim_by_speed:                   # 速度ごとの前後カット秒数（元動画基準。数値1つなら前後共通、{start, end}で個別指定）
