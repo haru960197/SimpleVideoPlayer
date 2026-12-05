@@ -498,7 +498,7 @@ class Player(tk.Tk):
         hint_size = max(10, status_size - 4)
         self.hint_label = tk.Label(
             bottom_frame,
-            text="Space: 再生/停止   ↑↓: 速度変更   ←→: 前/次の動画   Esc / Q: 終了",
+            text="Space: 再生/停止  ↑↓(Num8/2): 速度  ←→(Num4/6): 前/次  Esc/Q: 終了",
             bg=bg,
             fg="#888888",
             font=("Sans", hint_size),
@@ -508,10 +508,14 @@ class Player(tk.Tk):
 
     def _bind_keys(self) -> None:
         self.bind("<space>", self._on_toggle_play)
-        self.bind("<Up>", self._on_speed_up)
-        self.bind("<Down>", self._on_speed_down)
-        self.bind("<Right>", self._on_next_video)
-        self.bind("<Left>", self._on_prev_video)
+        for seq in ("<Up>", "<KP_Up>", "<KP_8>"):
+            self.bind(seq, self._on_speed_up)
+        for seq in ("<Down>", "<KP_Down>", "<KP_2>"):
+            self.bind(seq, self._on_speed_down)
+        for seq in ("<Right>", "<KP_Right>", "<KP_6>"):
+            self.bind(seq, self._on_next_video)
+        for seq in ("<Left>", "<KP_Left>", "<KP_4>"):
+            self.bind(seq, self._on_prev_video)
         self.bind("<Escape>", self._on_quit)
         self.bind("<q>", self._on_quit)
         self.bind("<Q>", self._on_quit)
